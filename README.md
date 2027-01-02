@@ -98,11 +98,11 @@ Cards are private. Only administrators and roles with Admin, Mod, Helper, Develo
 
 ### 💾 `/savedb`
 
-Searches the community saves of [Save DB](https://garlicsaves.com/savedb) by name or title ID, with suggestions while typing. Short names and numbers work: `gta 6`, `rdr2`, `bo3`, `spiderman 2` (`games.py` has the list). Without a match it tries typos, the same series and the other console, and only the member who searched sees those. Five saves per page, the best score first, each with a link to the site. Nothing is downloaded or posted as a file.
+Searches the community saves of [Save DB](https://garlicsaves.com/savedb) by name or title ID, with suggestions while typing. Short names and numbers work: `gta 6`, `rdr2`, `bo3`, `spiderman 2` (`games.py` has the list). Without a match it tries typos, the same series and the other console. Five saves per page, the best score first, each with a link to the site. Nothing is downloaded or posted as a file.
 
 It only works in the channel of `GARLICBOT_SAVES_CHANNEL` and its threads. Emojis in the channel name don't matter, so `💾・saves` is `saves`. It uses the key of `/free-save`, but `GARLICBOT_FREE_SAVE` can stay off. Without a key the command doesn't exist.
 
-The first two searches of a member in two minutes are for everyone, up to six in the channel. More, repeated searches and searches without a result are only shown to the member who searched. At most four requests go to GarlicSaves at once, and answers are kept for 10 minutes.
+Saves are shown to everyone. Only the member who searched sees an answer without saves, the same search again within 30 seconds, and searches after 6 from one member or 30 in the channel in two minutes. The card then says why. At most four requests go to GarlicSaves at once, and answers are kept for 10 minutes.
 
 To get a key, run `python -m garlicbot.login` as the user of the bot, sign in on the page that opens and approve the installation. The key is saved in `GARLICBOT_FREE_SAVE_KEY_FILE`.
 
