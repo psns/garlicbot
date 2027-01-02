@@ -154,8 +154,9 @@ class SaveDbTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(words, sent_text(answer(event)), text)
             self.assertIn(game, sent_text(answer(event)), text)
             self.assertNotIn("Battle", sent_text(answer(event)), text)
-            self.assertTrue(answer(event).await_args.kwargs["ephemeral"])
-        self.assertEqual(savedb._public, [])
+            self.assertFalse(answer(event).await_args.kwargs["ephemeral"])
+            if words == "Did you mean":
+                self.assertNotIn(text, sent_text(answer(event)))  # the bot doesn't repeat what was typed
         self.assertIn("other console", sent_text(answer(await self.run_command("elden ring", "PS4"))))
 
     async def test_nonsense_stays_cheap(self):
@@ -216,13 +217,18 @@ class SaveDbTests(unittest.IsolatedAsyncioTestCase):
         again = await self.run_command("GTA V", user_id=2)  # the same search is already above
         self.assertTrue(private(again))
         self.assertIn("**2** community saves", sent_text(answer(again)))  # they still get the answer
-        self.assertFalse(private(await self.run_command("ppsa00001")))
-        self.assertTrue(private(await self.run_command("cusa00001")))  # the third one of this member
-        for user in range(10, 20):
-            self.site.saves[f"PPSA100{user}"] = [entry(user, f"PPSA100{user}")]
-            last = await self.run_command(f"ppsa100{user}", user_id=user)
+        self.assertIn("just above", sent_text(answer(again)))
+        for number in range(10, 99):
+            self.site.saves[f"PPSA100{number}"] = [entry(number, f"PPSA100{number}")]
+        mine = [await self.run_command(f"ppsa100{number}") for number in range(10, 20)]
+        self.assertEqual([private(event) for event in mine], [False] * 5 + [True] * 5)  # with the first one above: six
+        self.assertIn("you searched a lot", sent_text(answer(mine[-1])))
+        others = [await self.run_command(f"ppsa100{number}", user_id=number) for number in range(20, 60)]
         self.assertEqual(len(savedb._public), savedb.PUBLIC_PER_CHANNEL)
-        self.assertTrue(private(last))
+        self.assertFalse(private(others[0]))
+        self.assertIn("many searches", sent_text(answer(others[-1])))
+        savedb._public[:] = [(post[0] - savedb.PUBLIC_SECONDS, *post[1:]) for post in savedb._public]  # two minutes later
+        self.assertFalse(private(await self.run_command("gta 5")))
 
     async def test_one_search_at_a_time(self):
         savedb._running.add(111)
