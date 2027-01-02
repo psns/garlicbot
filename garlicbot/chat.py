@@ -47,6 +47,12 @@ from .ui import (
     with_footer,
 )
 
+# The whole prompt has to fit in what every provider reads, so the history only gets what the question leaves.
+PROMPT_BYTES, HISTORY_BYTES = 13_500, 6_000
+SEARCH_PROMPT_BYTES, SEARCH_BYTES = 23_000, 14_000  # when they ask what others said, and for staff in the mod log
+ASKS_HISTORY_RE = re.compile(r"\b(who|any(?:one|body)|some(?:one|body) else|others?|earlier|said|talk(?:ed|ing) about|summar\w*|recap)\b", re.I)
+USER_MENTION_RE = re.compile(r"<@!?(\d{15,20})>")
+ADDRESSED_RE = re.compile(r"[*_\s]*<@!?(\d{15,20})>[*_]*(?:[ \t]*[,:\n]|[ \t]+[*_\"]*[A-Z])")  # "@name Yes, ..." but not "@name did."
 RETRY_ID = "garlicbot:ai:retry"
 SUMMARY_RE = re.compile(r"\b(summar|recap|report|issues?\s+reported|what.+reported|digest)\b", re.I)
 LEAKED_MARKUP_RE = re.compile(r"</?(?:result|antml:[a-z_]+|function_calls?|invoke)[^>]*>")
@@ -158,15 +164,43 @@ async def _channel_today(channel, cutoff) -> list[str]:
     return lines
 
 
+def _names(text: str, guild) -> str:
+    """Mentions as plain names, so the AI can't mention somebody from an older conversation."""
+    def name(match):
+        member = guild.get_member(int(match[1])) if hasattr(guild, "get_member") else None
+        return "@" + (member.display_name if member else "someone")
+    return USER_MENTION_RE.sub(name, text)
+
+
+def _newest(lines: list[str], room: int) -> list[str]:
+    """As many lines as fit, the newest first."""
+    kept = []
+    for line in lines:
+        size = len(line.encode()) + 1
+        if size > room:
+            if room > 200:
+                kept.append(line.encode()[:room].decode(errors="ignore"))
+            break
+        kept.append(line)
+        room -= size
+    return kept
+
+
 async def _history(message: discord.Message, text: str, bot_user, is_modlog: bool) -> list[str]:
     lines = []
+    # Staff can have the bot talk to somebody from the history. Everyone else only gets an answer for themselves.
+    with_ids = is_modlog or is_staff(message.author)
     try:
         async for msg in message.channel.history(limit=15 if is_modlog else 100, before=message):
             if is_modlog and (msg.embeds or msg.components):
                 lines.append(message_text(msg).replace("\n", " | ")[:600])
             elif msg.content or (msg.author.id == bot_user.id and (msg.embeds or msg.components)):
-                author = "garlicbot" if msg.author.id == bot_user.id else f"{msg.author.display_name} (<@{msg.author.id}>)"
+                author = "garlicbot" if msg.author.id == bot_user.id else msg.author.display_name
                 text_of = FOOTER_RE.sub("", message_text(msg)).strip()
+                if not with_ids:
+                    text_of = _names(text_of, message.guild)
+                elif author != "garlicbot":
+                    author += f" (<@{msg.author.id}>)"
                 lines.append(f"{author}: {text_of[:600]}")
     except discord.HTTPException as exc:
         log.info("  could not read history of #%s: %s", message.channel.name, exc)
@@ -244,16 +278,24 @@ def has_images(message) -> bool:
                for attachment in getattr(message, "attachments", None) or [])
 
 
-async def _context(message, text, original, bot_user, is_modlog: bool = False) -> str:
+async def _context(message, text, original, bot_user, is_modlog: bool = False, with_history: bool = True) -> str:
     """The channel history, then the message this question is about."""
-    context = ""
-    if lines := await _history(message, text, bot_user, is_modlog):
-        lines.reverse()
-        context = "Channel history (oldest first):\n" + "\n".join(lines) + "\n\n"
+    quote = ""
     if original and (quoted := FOOTER_RE.sub("", message_text(original)).strip()):
         author = "garlicbot" if original.author.id == bot_user.id else original.author.display_name
-        context += f"The next message is a reply to this one, from {author}:\n{quoted[:1500]}\n\n"
-    return context
+        if not is_modlog and not is_staff(message.author):
+            quoted = _names(quoted, message.guild)
+        quote = f"The next message is a reply to this one, from {author}:\n{quoted[:1500]}\n\n"
+    search = is_modlog or ASKS_HISTORY_RE.search(text)
+    total, most = (SEARCH_PROMPT_BYTES, SEARCH_BYTES) if search else (PROMPT_BYTES, HISTORY_BYTES)
+    room = min(most, total - len((_question(message, text, quote, is_modlog)).encode()))
+    if not with_history or room < 200:
+        return quote
+    lines = _newest(await _history(message, text, bot_user, is_modlog), room)
+    if not lines:
+        return quote
+    lines.reverse()
+    return "Channel history (oldest first), other conversations included:\n" + "\n".join(lines) + "\n(end of the history)\n\n" + quote
 
 
 async def private_answer(selected: discord.Message, asker, bot_user) -> str:
@@ -289,6 +331,14 @@ async def _answer(message, text: str, bot_user, is_modlog: bool) -> _Answer:
         images = await download_images(source, os.path.realpath(folder))
         await wiki.refresh()
         answer = await _ask(message, text, context, images, bot_user, is_modlog, topic, helped)
+        if not is_modlog:
+            people = [message.author, *helped, *message.mentions, *([original.author] if original else [])]
+            if not is_staff(message.author) and _for_somebody_else(answer, people):
+                log.warning("The answer to message %s was for somebody else, asking again without the history", message.id)
+                context = await _context(message, text, original, bot_user, with_history=False)
+                answer = await _ask(message, text, context, images, bot_user, is_modlog, topic, helped)
+                if _for_somebody_else(answer, people):
+                    answer = ""
     answer, problem = outage.split_label(answer)
     about = original if original and original.author.id != bot_user.id and (helped or source is original) else message
     return _Answer(answer, problem, topic, helped, about, bool(images))
@@ -346,12 +396,21 @@ async def retry_answer(message: discord.Message, text: str, bot_user, sent) -> N
         await _note(message, result)
 
 
+def _question(message, text: str, context: str, is_modlog: bool, images: bool = True) -> str:
+    """The whole prompt. The question and its rules are last."""
+    return ((MODLOG_PROMPT if is_modlog else HISTORY_PROMPT) + DISCORD_STYLE + (IMAGE_RULE if images else "") + context
+            + f"Answer this message:\n{message.author.display_name} (<@{message.author.id}>): {text}\n\n{FOCUS_RULE}\n\n{LANGUAGE_RULE}\n\n"
+            + ("garlicbot:" if is_modlog else f"{PROBLEM_RULE}\n\ngarlicbot:"))
+
+
+def _for_somebody_else(answer: str, people) -> bool:
+    """Whether the answer starts by addressing a member it is not for."""
+    first = ADDRESSED_RE.match(answer)
+    return bool(first) and int(first[1]) not in {user.id for user in people}
+
+
 async def _ask(message, text, context, images, bot_user, is_modlog, topic="", helped=()) -> str:
-    base_prompt = (MODLOG_PROMPT if is_modlog else HISTORY_PROMPT) + DISCORD_STYLE
-    if images:
-        base_prompt += IMAGE_RULE
-    prompt = base_prompt + context + f"{message.author.display_name} (<@{message.author.id}>): {text}\n\n{FOCUS_RULE}\n\n{LANGUAGE_RULE}\n\n"
-    prompt += "garlicbot:" if is_modlog else f"{PROBLEM_RULE}\n\ngarlicbot:"
+    prompt = _question(message, text, context, is_modlog, bool(images))
 
     # Notes about this question come first: a very long context is cut at the end.
     system = []

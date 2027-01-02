@@ -100,6 +100,18 @@ def queue_question(text: str) -> bool:
     return bool(QUEUE_QUESTION_RE.fullmatch(without_mentions(text)))
 
 
+VAGUE_HELP_RE = re.compile(
+    r"(?:(?:hi|hey|hello|yo|hii+|heyy+)(?: there| bot| garlicbot| guys| all)? ?)?"
+    r"(?:(?:i|im|i'm|i am) )?(?:(?:need|want|needing|looking for) (?:some |a bit of |a little |your )?help"
+    r"|(?:can|could|will) (?:you|u|someone|anyone|somebody) (?:please |pls )?help(?: me)?(?: out)?|help(?: me)?(?: out)?)"
+    r"(?: with something| here)?(?: (?:please|pls|plz))?", re.I)
+
+
+def vague_help(text: str) -> bool:
+    """"hello i need some help": nothing to answer yet, so ask what it is about."""
+    return bool(VAGUE_HELP_RE.fullmatch(" ".join(re.sub(r"[.,!?]+", " ", without_mentions(text).replace("’", "'")).split())))
+
+
 def what_do_you_need(has_priority: bool) -> str:
     """For a mention that does not say what the member wants."""
     hello = "Hey, you've got Priority 👑" if has_priority else "Hey!"

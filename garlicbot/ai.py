@@ -349,6 +349,9 @@ def _relay_images(paths):
     return images
 
 
+RELAY_PROMPT = {"claude": 24_000, "kimi": 14_000}  # the limits of relay.py
+
+
 async def relay_call(provider, prompt, system_prompt, image_paths=None):
     """Use the private provider link. Fall back to the guide when disconnected."""
     writer = None
@@ -358,7 +361,8 @@ async def relay_call(provider, prompt, system_prompt, image_paths=None):
             return None
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection("127.0.0.1", 18973, limit=128 * 1024), 3)
-        request = dict(provider=provider, token=token, prompt=prompt[:24000],
+        # The question is at the end, so only the middle may be cut. The worker cuts the end of what is longer.
+        request = dict(provider=provider, token=token, prompt=_shorten(prompt, RELAY_PROMPT[provider]),
                        system=(system_prompt or "")[:90000])
         if image_paths:
             request["images"] = await asyncio.to_thread(_relay_images, image_paths)

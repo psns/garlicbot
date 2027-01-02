@@ -34,9 +34,10 @@ FAST_SECONDS = 1.5  # most answers are ready before Discord needs a "thinking" m
 PER_PAGE = 5
 VIEW_TIMEOUT = 600
 COOLDOWN = 10
-# Searches are answered for everyone, until the channel would fill up. Then only the member who searched sees them.
+# Saves are shown to everyone. Only somebody who floods the channel gets them privately.
 PUBLIC_SECONDS = 120
-PUBLIC_PER_MEMBER, PUBLIC_PER_CHANNEL = 2, 6
+PUBLIC_PER_MEMBER, PUBLIC_PER_CHANNEL = 6, 30
+SAME_SECONDS = 30  # the same search again, while the first answer is still right above
 MAX_RUNNING = 10
 KEY_PAUSE = 300  # after a refused key
 TITLE_ID_RE = re.compile(r"(PPSA|CUSA)[\s_-]?(\d{5})", re.I)
@@ -287,7 +288,7 @@ async def search(game: str, platform: str | None = None) -> Found:
             close = escape(name)
             if wanted:
                 note = ("" if not number else f"Nobody has shared a save for **{close}** yet. These are the closest games:" if known
-                        else f"I couldn't find **{close}**. Did you mean one of these?")
+                        else "No game has exactly that name. Did you mean one of these?")
                 return Found(name, wanted, known, more, note)
             if saves and not other_console:
                 other_console = Found(name, saves, known, more, f"There are none for {platform}. These are for the other console:")
@@ -324,6 +325,7 @@ class SavesView(ui.LayoutView):
         super().__init__(timeout=VIEW_TIMEOUT)
         self.name, self.saves, self.more, self.user_id = found.name, found.saves, found.more, user_id
         self.note = found.note
+        self.why = ""  # why only one member sees it
         if len(called := {save.game for save in self.saves}) == 1:
             self.name = called.pop()
         self.page, self.message = 0, None
@@ -349,6 +351,7 @@ class SavesView(ui.LayoutView):
         card("💾 Closest saves" if self.note else f"💾 Saves for {escape(self.name)}", self.note, total, *map(_save_text, shown),
              MORE_TEXT if self.more else None,
              "-# Pick the same platform and region as your game, and back up your own save first.",
+             f"-# {self.why}" if self.why else None,
              color=Colors.INFO, links=[_database_link(), WIKI_LINK], actions=actions, view=self)
         with_footer(self)
 
@@ -374,13 +377,18 @@ class SavesView(ui.LayoutView):
 
 # Command ------------------------------------------------------------------
 
-def _may_post(channel_id: int, user_id: int, wanted: tuple) -> bool:
-    """Whether everyone sees this answer: not twice the same one, and only a few from one member or in one channel."""
+def _why_private(channel_id: int, user_id: int, wanted: tuple) -> str:
+    """Why only the member should see this answer. Empty when it is for everyone."""
     now = time.monotonic()
     _public[:] = [post for post in _public if now - post[0] < PUBLIC_SECONDS]
     here = [post for post in _public if post[1] == channel_id]
-    return (len(here) < PUBLIC_PER_CHANNEL and sum(post[2] == user_id for post in here) < PUBLIC_PER_MEMBER
-            and all(post[3] != wanted for post in here))
+    if any(post[3] == wanted and now - post[0] < SAME_SECONDS for post in here):
+        return "Only you see this, because the same search is just above."
+    if sum(post[2] == user_id for post in here) >= PUBLIC_PER_MEMBER:
+        return "Only you see this, because you searched a lot in the last two minutes."
+    if len(here) >= PUBLIC_PER_CHANNEL:
+        return "Only you see this, because there were many searches in the last two minutes."
+    return ""
 
 
 async def run(interaction: discord.Interaction, game: str, platform: str | None = None) -> None:
@@ -412,7 +420,7 @@ async def _find(game: str, platform: str | None, user_id: int):
         log.exception("savedb: the search failed")
         return _message_card("No search right now", "Something went wrong on my side. The error was logged.", Colors.ERROR), False
     if found.saves:
-        return SavesView(found, user_id), not found.note  # a guess is only shown to the member who searched
+        return SavesView(found, user_id), True
     on = f" on {platform}" if platform else ""
     if found.known:
         text = f"Nobody has shared one{on}. If you have a good one, you can add it to Save DB."
@@ -424,7 +432,8 @@ async def _find(game: str, platform: str | None, user_id: int):
 async def _answer(interaction: discord.Interaction, game: str, platform: str | None) -> None:
     user_id, channel = interaction.user.id, interaction.channel
     wanted = (games.key(game), platform)
-    public = _may_post(channel.id, user_id, wanted)
+    why = _why_private(channel.id, user_id, wanted)
+    public = not why
     if public:
         post = (time.monotonic(), channel.id, user_id, wanted)
         _public.append(post)
@@ -437,6 +446,9 @@ async def _answer(interaction: discord.Interaction, game: str, platform: str | N
         view, good = await task
     finally:
         task.cancel()  # only matters when Discord refused the message above
+    if why and good:
+        view.why = why
+        view.build()
     if public and not good:
         # Only results are for everyone. This also keeps the bot from repeating whatever a member typed.
         if post in _public:

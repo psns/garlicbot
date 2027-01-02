@@ -40,7 +40,7 @@ async def answer(data):
     elif provider == "kimi":
         args = [os.getenv("KIMI_BIN", "kimi"), "--agent-file", str(BASE / "guide.md"),
                 "-m", "kimi-code/kimi-for-coding-highspeed", "-p",
-                (system[:55000] + "\n\nQuestion:\n" + prompt[:14000])[:69000]]
+                (system[:55000] + "\n\nQuestion:\n" + prompt[-14000:])[:69000]]
     else:
         raise ValueError
     with tempfile.TemporaryDirectory() as work:

@@ -610,6 +610,9 @@ async def _answer_mention(message: discord.Message, text: str) -> bool:
     elif has_priority(message.author) and support.priority_question(clean):
         await _ask_what_they_need(message)
         return True
+    elif support.vague_help(clean) and not message.reference and not chat.has_images(message):
+        await _ask_what_they_need(message)
+        return True
     is_modlog = message.channel.name == config.LOG_CHANNEL_NAME
     if not is_modlog:
         now = time.time()
